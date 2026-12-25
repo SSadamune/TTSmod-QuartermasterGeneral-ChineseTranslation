@@ -1,206 +1,168 @@
-# -*- coding: utf-8 -*-
-from PIL import ImageFont, ImageDraw, Image
+"""Build the individual cards and TTS sheets together, without clearing existing art."""
+from collections import Counter
+from functools import lru_cache
 import json
-import TextWrapper
-import os
+from pathlib import Path
 import shutil
-import traceback
+from tempfile import TemporaryDirectory
+from uuid import uuid4
 
-template = "../Cards/template/"
+from PIL import Image, ImageDraw, ImageFont
 
-class Card:
-    def __init__(self, title="", country="", type="", dlc="", text="", sub_text="", substituted=False, cn_fr=""):
-        self.title = title
-        self.country = country
-        self.type = type
-        self.dlc = dlc
-        self.text = text
-        self.sub_text = sub_text
-        self.substituted = substituted
-        self.cn_fr = cn_fr
+ROOT = Path(__file__).resolve().parents[1]
+CARDS = ROOT / "Cards"
+RESOURCES = ROOT / "resources"
+CELL = (384, 512)
+# Insertion order is part of the workshop CardID mapping.
+BASIC = {
+    "UK": ({"BA": 5, "LB": 4, "BN": 5, "SB": 5}, {"BN": 1, "AP": 4}),
+    "US": ({"BA": 5, "LB": 4, "BN": 5, "SB": 4}, {"AP": 6}),
+    "USSR": ({"BA": 8, "LB": 6, "BN": 1, "SB": 2}, {"BA": 1, "LB": 1, "AP": 3}),
+    "GR": ({"BA": 6, "LB": 7, "BN": 2, "SB": 2}, {"LB": 1, "AP": 5}),
+    "ITA": ({"BA": 4, "LB": 4, "BN": 3, "SB": 2}, {"LB": 1, "BN": 1, "AP": 3}),
+    "JP": ({"BA": 4, "LB": 3, "BN": 6, "SB": 4}, {"BN": 1, "AP": 5}),
+}
+DECK_SIZES = {"UK": (37, 29), "US": (39, 33), "USSR": (34, 24),
+              "GR": (41, 27), "ITA": (30, 24), "JP": (34, 28)}
 
-class Country:
-    name = ""
-    base_basic_cards = {}
-    ex_basic_cards = {}
 
-    def __init__(self, name, base_basic_cards, ex_basic_cards):
-        self.name = name
-        self.base_basic_cards = base_basic_cards
-        self.ex_basic_cards = ex_basic_cards
-    
-def draw_card(card, scale=2):
-    text_list = TextWrapper.fw_wrap(card.text, 35)
-    original_width, original_height = 384, 512
-    new_width = original_width * scale
-    new_height = original_height * scale
+@lru_cache(maxsize=32)
+def font(size, bold=False):
+    return ImageFont.truetype(str(RESOURCES / ("msyhbd.ttc" if bold else "msyh.ttc")), size)
 
+
+def wrap(text, face, width):
+    """Keep Chinese punctuation and closing brackets off the start of a line."""
+    lines = []
+    while text:
+        n = min(len(text), 32)
+        while n and face.getlength(text[:n]) > width:
+            n -= 1
+        if 0 < len(text) - n < 5:
+            n = len(text) - 5
+        while n > 1 and n < len(text) and (
+            text[n] in "，。：；、！？）>】》" or text[n - 1] in "（<【《"
+            or (text[n].isascii() and text[n].isalnum()
+                and text[n - 1].isascii() and text[n - 1].isalnum())
+        ):
+            n -= 1
+        for left, right in (("<", ">"), ("【", "】")):
+            start = text.rfind(left, 0, n)
+            if start > 0 and right not in text[start:n] and right in text[n:]:
+                n = start
+        if not n:
+            raise ValueError(text)
+        lines.append(text[:n])
+        text = text[n:]
+    return lines
+
+
+def draw_card(country, kind, scale, card=None):
+    suffix = "_" + card["cn_fr"] if card and card.get("cn_fr") else ""
+    with Image.open(CARDS / "template" / f"{kind}_{country}{suffix}.png") as template:
+        image = template.resize(tuple(d * scale for d in CELL), Image.Resampling.BILINEAR)
+    if not card:
+        return image
+
+    draw = ImageDraw.Draw(image)
+    title, sub = card["title"], card.get("sub_text", "")
+    width = 329 * scale
+    for size in range(21, 14, -1):
+        heading = font(size * scale, True)
+        if heading.getlength(title) <= width:
+            break
+    else:
+        raise ValueError(f"Title too wide: {title}")
+    draw.text((30 * scale, 344 * scale), title, font=heading, fill="black", anchor="lt")
+    bottom = 487 * scale
+    if sub:
+        caption = font(17 * scale)
+        draw.text((359 * scale, bottom), sub, font=caption, fill="#777777", anchor="rb")
+        bottom -= 21 * scale
+    top = 370 * scale
+    for size in range(19, 13, -1):
+        body = font(size * scale)
+        lines = wrap(card["text"], body, width)
+        step = (size + 3) * scale
+        if all(top + i * step + body.getbbox(line, anchor="lt")[3] <= bottom
+               for i, line in enumerate(lines)):
+            break
+    else:
+        raise ValueError(f"Text overflows: {title}")
+    for i, line in enumerate(lines):
+        draw.text((30 * scale, top + i * step), line, font=body, fill="black", anchor="lt")
+    return image
+
+
+def read_cards(country):
+    path = ROOT / "text" / f"cards_{country}.json"
+    cards = json.loads(path.read_text(encoding="utf-8-sig"))
+    result = []
+    titles = set()
+    for card in cards:
+        # The draft TV pack contains unnamed placeholders and has no TTS deck.
+        if card.get("substituted") or card["dlc"] == "tv":
+            continue
+        title = card["title"]
+        if (card["country"] != country or card["dlc"] not in ("base", "am/ah")
+                or not title or not card["text"] or title.casefold() in titles
+                or any(ch in title for ch in '<>:"/\\|?*')):
+            raise ValueError(f"Invalid card in {path}: {card}")
+        titles.add(title.casefold())
+        result.append(card)
+    return result
+
+
+def generate(country, cards, output):
+    single = output / "Individual" / country
+    for folder in ("basic", "special"):
+        (single / folder).mkdir(parents=True, exist_ok=True)
+    base, extra = BASIC[country]
+    for kind, count in (Counter(base) + Counter(extra)).items():
+        draw_card(country, kind, 2).save(single / "basic" / f"[{count}]{kind}.png")
+
+    with Image.open(RESOURCES / f"QMG_back_{country}.png") as src:
+        back = src.resize(CELL, Image.Resampling.BILINEAR)
+    for index, (dlc, name, counts) in enumerate((("base", "base", base), ("am/ah", "amah", extra))):
+        faces = []
+        for kind, count in counts.items():
+            faces.extend([draw_card(country, kind, 1)] * count)
+        for card in cards:
+            if card["dlc"] == dlc:
+                draw_card(country, card["type"], 2, card).save(single / "special" / (card["title"] + ".png"))
+                faces.append(draw_card(country, card["type"], 1, card))
+        if len(faces) != DECK_SIZES[country][index] or len(faces) > 69:
+            raise ValueError(f"Unexpected TTS deck size: {country} {name} {len(faces)}")
+        sheet = Image.new(faces[0].mode, (CELL[0] * 10, CELL[1] * 7))
+        for i, face in enumerate(faces):
+            sheet.paste(face, (i % 10 * CELL[0], i // 10 * CELL[1]))
+        sheet.paste(back, (9 * CELL[0], 6 * CELL[1]))
+        sheet.save(output / f"QMG_cards_{country}_{name}.png")
+        print(country, name, len(faces), flush=True)
+
+
+def publish(src, dest):
+    # Windows retains the private temp directory ACL on renamed files. Create
+    # the final copy next to its destination so it inherits the normal ACL.
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    sibling = dest.with_name(f".{uuid4().hex}.tmp")
     try:
-        if card.cn_fr:
-            img_path = template + card.type + "_" + card.country + "_" + card.cn_fr + ".png"
-        else:
-            img_path = template + card.type + "_" + card.country + ".png"
-
-        img_pil = Image.open(img_path).resize((new_width, new_height), Image.BILINEAR)
-    except FileNotFoundError:
-        print(f"Error: File not found for card type: {card.type}, country: {card.country}")
-        return None
-
-    draw = ImageDraw.Draw(img_pil)
-
-    fontpath_bold = "../resources/msyhbd.ttc"
-    fontpath_medium = "../resources/msyh.ttc"
-    font_title = ImageFont.truetype(fontpath_bold, 21 * scale)
-    font_text = ImageFont.truetype(fontpath_medium, 19 * scale)
-    font_sub = ImageFont.truetype(fontpath_medium, 19 * scale)
-
-    init_x, init_y = 30 * scale, 340 * scale
-    end_x, end_y, pad = 359 * scale, 487 * scale, 5 * scale
-
-    title_bbox = draw.textbbox((0, 0), card.title, font=font_title)
-    title_w, title_h = title_bbox[2] - title_bbox[0], title_bbox[3] - title_bbox[1]
-    draw.text((init_x, init_y), card.title, font=font_title, fill=(0, 0, 0))
-
-    current_y = init_y + title_h + pad + 2 * scale
-    for line in text_list:
-        line_bbox = draw.textbbox((0, 0), line, font=font_text)
-        text_w, text_h = line_bbox[2] - line_bbox[0], line_bbox[3] - line_bbox[1]
-        draw.text((init_x, current_y), line, font=font_text, fill=(0, 0, 0))
-        current_y += text_h + pad
-
-    if card.sub_text:
-        sub_bbox = draw.textbbox((0, 0), card.sub_text, font=font_sub)
-        sub_w, sub_h = sub_bbox[2] - sub_bbox[0], sub_bbox[3] - sub_bbox[1]
-        sub_x, sub_y = end_x - sub_w, end_y - sub_h
-        draw.text((sub_x, sub_y), card.sub_text, font=font_sub, fill=(127, 127, 127))
-
-    return img_pil
+        shutil.copyfile(src, sibling)
+        sibling.replace(dest)
+    finally:
+        sibling.unlink(missing_ok=True)
 
 
-def splice_list(cards_list, list_name, country):
-    mode, width, height = cards_list[0].mode, cards_list[0].width, cards_list[
-        0].height
-    spliced_base = Image.new(mode, (width * 10, height * 7))
-    for i, image in enumerate(cards_list):
-        spliced_base.paste(image, box=(width * (i % 10), height * (i // 10)))
-
-    # append card back
-    back_image = Image.open("../resources/QMG_back_" + country +
-                            ".png").resize((width, height), Image.BILINEAR)
-    spliced_base.paste(back_image, box=(width * 9, height * 6))
-
-    # save file
-    spliced_base.save("../Cards/QMG_cards_" + country + "_" + list_name +
-                      ".png")
-
-    return spliced_base
+def main():
+    cards = {country: read_cards(country) for country in BASIC}
+    # Publish only after all countries render. Preserve unrelated files and drafts.
+    with TemporaryDirectory(dir=CARDS, prefix=".build-") as tmp:
+        output = Path(tmp)
+        for country, data in cards.items():
+            generate(country, data, output)
+        for src in output.rglob("*.png"):
+            publish(src, CARDS / src.relative_to(output))
 
 
-def generate_sprite(country):
-    with open("../text/cards_" + country.name + ".json") as cards_info:
-        cards_base = []
-        cards_ex = []
-        width, height = 384, 512
-
-        # append basic cards
-        for (type, num) in country.base_basic_cards.items():
-            bc_img = Image.open(template + type + "_" + country.name +
-                                ".png").resize((width, height), Image.BILINEAR)
-            for _ in range(num):
-                cards_base.append(bc_img)
-        for (type, num) in country.ex_basic_cards.items():
-            bc_img = Image.open(template + type + "_" + country.name +
-                                ".png").resize((width, height), Image.BILINEAR)
-            for _ in range(num):
-                cards_ex.append(bc_img)
-
-        # append special cards
-        cards_data = json.load(cards_info)
-        for card_dict in cards_data:
-            card = Card()
-            card.__dict__ = card_dict
-
-            if not card.substituted:
-                if card.dlc == "base":
-                    cards_base.append(draw_card(card))
-                elif card.dlc == "am/ah":
-                    cards_ex.append(draw_card(card))
-
-        splice_list(cards_base, "base", country.name)
-        splice_list(cards_ex, "amah", country.name)
-
-def export_individual_cards(country):
-    base_output_dir = "../Cards/Individual/"
-    country_output_dir = os.path.join(base_output_dir, country.name)
-    basic_output_dir = os.path.join(country_output_dir, "basic")
-    special_output_dir = os.path.join(country_output_dir, "special")
-
-    if os.path.exists(country_output_dir):
-        shutil.rmtree(country_output_dir)
-    os.makedirs(basic_output_dir)
-    os.makedirs(special_output_dir)
-    
-    scale = 2
-
-    total_basic_cards = {}
-    for card_type, num in country.base_basic_cards.items():
-        total_basic_cards[card_type] = num
-    for card_type, num in country.ex_basic_cards.items():
-        if card_type in total_basic_cards:
-            total_basic_cards[card_type] += num
-        else:
-            total_basic_cards[card_type] = num
-
-    for card_type, total_num in total_basic_cards.items():
-        card_image = draw_card(Card(type=card_type, country=country.name), scale=scale)
-        if card_image:
-            output_path = os.path.join(basic_output_dir, f"[{total_num}]{card_type}.png")
-            card_image.save(output_path, format="PNG")
-    
-    with open(f"../text/cards_{country.name}.json", encoding='utf-8') as cards_info:
-        cards_data = json.load(cards_info)
-        for card_dict in cards_data:
-            card = Card(**card_dict)
-            if not getattr(card, 'substituted', False):
-                try:
-                    card_image = draw_card(card, scale=scale)
-                    if card_image:
-                        output_path = os.path.join(special_output_dir, f"{card.title}.png")
-                        card_image.save(output_path, format="PNG")
-                except Exception as e:
-                    print(f"Error processing card: {card.title}")
-                    print(f"Error details: {str(e)}")
-                    traceback.print_exc()
-                                               
-uk = Country("UK", {"BA": 5, "LB": 4, "BN": 5, "SB": 5}, {"BN": 1, "AP": 4})
-us = Country("US", {"BA": 5, "LB": 4, "BN": 5, "SB": 4}, {"AP": 6})
-ussr = Country("USSR", {
-    "BA": 8,
-    "LB": 6,
-    "BN": 1,
-    "SB": 2
-}, {
-    "BA": 1,
-    "LB": 1,
-    "AP": 3
-})
-gr = Country("GR", {"BA": 6, "LB": 7, "BN": 2, "SB": 2}, {"LB": 1, "AP": 5})
-ita = Country("ITA", {
-    "BA": 4,
-    "LB": 4,
-    "BN": 3,
-    "SB": 2
-}, {
-    "LB": 1,
-    "BN": 1,
-    "AP": 3
-})
-jp = Country("JP", {"BA": 4, "LB": 3, "BN": 6, "SB": 4}, {"BN": 1, "AP": 5})
-all_countries = [uk, us, ussr, gr, ita, jp]
-# all_countries = [uk]
-
-# main
-for country in all_countries:
-    # generate_sprite(country)
-    export_individual_cards(country)
-
+if __name__ == "__main__":
+    main()
