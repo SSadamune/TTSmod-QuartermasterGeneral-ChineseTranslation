@@ -1,4 +1,4 @@
-"""Render the two Chinese tabletop references from text/rules/*.md with ReportLab."""
+"""Render the two Chinese tabletop references from the root Markdown rulebooks with ReportLab."""
 from pathlib import Path
 import re
 
@@ -52,15 +52,17 @@ def layout(lines, size):
     return rows, y
 
 
-def render(name, titles):
-    source = (RULES / (name + ".md")).read_text(encoding="utf8")
-    pages = [source] if len(titles) == 1 else source.split("### 五、")
-    if len(titles) == 2:
-        pages[1] = "### 五、" + pages[1]
-    assert len(pages) == len(titles)
+def render(name, document):
+    source = (ROOT / document).read_text(encoding="utf8")
+    content, divider, _ = source.partition("\n## 参考资料")
+    if not divider:
+        raise ValueError("Missing reference section in " + document)
+    pages = [part.split("\n", 1) for part in content.split("\n## ")[1:]]
+    if not pages:
+        raise ValueError("Missing pages in " + document)
     canvas = Canvas(str(RULES / (name + ".pdf")), pagesize=A4, invariant=True)
-    canvas.setTitle("军务长第二版 · " + titles[0])
-    for num, (page, title) in enumerate(zip(pages, titles), 1):
+    canvas.setTitle("军务长第二版 · " + document[:-3])
+    for num, (title, page) in enumerate(pages, 1):
         for step in range(56, 35, -1):
             rows, bottom = layout(page.splitlines(), step / 4)
             if bottom > 29:
@@ -86,10 +88,14 @@ def render(name, titles):
         canvas.drawRightString(W - 35, 17, f"{num}   /   {len(pages)}")
         canvas.showPage()
     canvas.save()
+    # Keep the previous Markdown entry points in sync for readers of older links.
+    (RULES / (name + ".md")).write_text(content.splitlines()[0] + "\n\n" + "\n\n".join(
+        f"## {title}\n{page.rstrip()}" for title, page in pages
+    ) + "\n", encoding="utf8", newline="\n")
 
 
 if __name__ == "__main__":
     for style, filename in [("regular", "msyh.ttc"), ("bold", "msyhbd.ttc")]:
         pdfmetrics.registerFont(TTFont(style, str(ROOT / "resources" / filename)))
-    render("QMG_rule", ["回合与卡牌", "部队与战斗"])
-    render("QMG_rule_hv", ["历史变体备忘"])
+    render("QMG_rule", "《军务长第二版》规则速览.md")
+    render("QMG_rule_hv", "“历史变体”规则.md")

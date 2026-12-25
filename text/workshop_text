@@ -1,21 +1,13 @@
-快节奏、易上手的二战策略桌游《军务长 第二版》的简体中文翻译。
-包含空军扩 (Air Marshal) 和历史扩 (Alternate Histories)，
-重新制作了卡牌插图和军队标记。
-部分地区的命名采用了接近国人习惯的翻译。
+《战场军需官 第二版》简体中文模组，包含《全面战争》扩展与适配第二版的中文历史变体。支持 2 至 6 人。部分地区采用中文习惯译名。
 
-初次制作 Mod，如果发现各种错误敬请留言指正。
+[b]开局[/b]
+六国的基础牌和扩展牌已按国家合并，共 380 张。请分别洗混六叠牌，每国抽 12 张、弃 5 张、保留 7 张。八国起始陆军已经就位。
+桌面左侧提供中文规则速查与历史变体备忘。回合标记松手后自动吸附到第 1 至 20 格。牌效、补给、计分和参战条件由玩家结算。
 
---------
+[b]规则资料[/b]
+[url=https://github.com/SSadamune/TTSmod-QuartermasterGeneral-ChineseTranslation/blob/master/%E3%80%8A%E5%86%9B%E5%8A%A1%E9%95%BF%E7%AC%AC%E4%BA%8C%E7%89%88%E3%80%8B%E8%A7%84%E5%88%99%E9%80%9F%E8%A7%88.md]中文版规则速览[/url]
+[url=https://github.com/SSadamune/TTSmod-QuartermasterGeneral-ChineseTranslation/blob/master/%E2%80%9C%E5%8E%86%E5%8F%B2%E5%8F%98%E4%BD%93%E2%80%9D%E8%A7%84%E5%88%99.md]历史变体与模组裁定[/url]
+[url=https://www.aresgames.eu/games/euro-games/ww2-quartermaster-general]第二版基础游戏及英文规则[/url]
+[url=https://www.aresgames.eu/27818]《全面战争》英文规则[/url]
 
-加入了节奏更快的“历史变体(Historical Variant)”规则，
-并对“历史变体”做了细微的修改，令其与第二版游戏兼容。
-
---------
-
-游戏规则（链接）：
-
-[url=https://issuu.com/aresgames/docs/artg006-quartermastergeneralww2-rulebook-en-np-web]英文原版规则书[/url]
-
-[url=https://github.com/SSadamune/TTSmod-QuartermasterGeneral-ChineseTranslation/blob/master/Images_HistoricalVariant/%E3%80%8A%E5%86%9B%E5%8A%A1%E9%95%BF%E7%AC%AC%E4%BA%8C%E7%89%88%E3%80%8B%E8%A7%84%E5%88%99%E9%80%9F%E8%A7%88.md]中文版规则速览[/url]
-
-[url=https://github.com/SSadamune/TTSmod-QuartermasterGeneral-ChineseTranslation/blob/master/Images_HistoricalVariant/%E2%80%9C%E5%8E%86%E5%8F%B2%E5%8F%98%E4%BD%93%E2%80%9D%E8%A7%84%E5%88%99.md]“历史变体”规则修改[/url]
+欢迎在讨论区反馈卡牌、规则和组件问题。
